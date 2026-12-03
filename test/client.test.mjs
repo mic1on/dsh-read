@@ -3460,3 +3460,60 @@ for (const updated of [null, 0, 2]) {
     assert.equal(view.writes.length, 1)
   })
 }
+
+test('目录下拉：选中章节后跳到该章第一段，且下拉停在被选章节', async () => {
+  const react = createReact()
+  // Offsets track paragraphs at 10 chars each, exactly as snapChapters guarantees.
+  const chapters = [
+    { title: '总目录', offset: 0, index: 0 },
+    { title: '小狗钱钱1', offset: 20, index: 2 },
+    { title: 'Section 4', offset: 60, index: 6 },
+    { title: '目录', offset: 100, index: 10 },
+    { title: '童话与理财', offset: 160, index: 16 },
+    { title: '前言', offset: 240, index: 24 },
+    { title: '第一章 白色的拉布拉多犬', offset: 400, index: 40 },
+    { title: '第二章 梦想储蓄罐', offset: 800, index: 80 },
+  ]
+  const book = { path: '/tmp/library/钱钱.epub', name: '钱钱.epub', title: '小狗钱钱', format: 'epub', chars: 100000, paragraphCount: 3000, chapters }
+  const win = new EventTarget()
+  const doc = Object.assign(new EventTarget(), { hidden: false, visibilityState: 'visible', hasFocus: () => true, createElement: () => ({ dataset: {}, remove() {} }), head: { append() {} } })
+  win.document = doc
+  win.localStorage = { getItem: () => null, setItem: () => {} }
+  const fetchImpl = async (url) => {
+    if (url.startsWith('/dsh-read/api/progress')) return response({ ok: true, progress: {} })
+    if (url.includes('/paragraphs?')) {
+      const q = new URL('http://x' + url)
+      const from = Number(q.searchParams.get('from'))
+      const count = Number(q.searchParams.get('count'))
+      return response({ ok: true, from, total: book.paragraphCount, items: Array.from({ length: count }, (_, i) => ({ text: 'p' + (from + i), offset: (from + i) * 10 })) })
+    }
+    return response({ ok: true, notes: [], archiveEnabled: false })
+  }
+  const { registered } = mount(react.React, { globals: { window: win, document: doc, localStorage: win.localStorage }, fetch: fetchImpl })
+  const card = registered.find((entry) => entry.options.name === 'conversation.chat.node').component
+  const props = { sessionId: 's1', node: { id: 'c1', data: { book } } }
+  react.render(card, props)
+  react.commit()
+  await flush()
+  let tree = react.render(card, props)
+
+  // Option values and the controlled value share one space: the chapter's list position.
+  // Historically the option values were paragraph indices while onChange indexed the
+  // chapter list with them — every pick but the first crashed and the dropdown reset.
+  const select = withClass(tree, 'dshReadSelect')
+  const options = elements(select).filter((e) => e.type === 'option')
+  assert.deepEqual(options.map((e) => e.props.value), ['-1', '0', '1', '2', '3', '4', '5', '6', '7'])
+  assert.equal(select.props.value, '0', 'the current chapter is the first one')
+
+  const targetOption = options.find((e) => e.children && e.children[0] === '第一章 白色的拉布拉多犬')
+  assert.ok(targetOption, '目录里应有“第一章 白色的拉布拉多犬”这一项')
+  select.props.onChange({ target: { value: targetOption.props.value } })
+  await flush()
+  tree = react.render(card, props)
+
+  const active = elements(tree).find((e) => e.props['data-active'] === 'true')
+  assert.equal(active && active.props['data-paragraph'], '40', '选择“第一章”后光标应落在第 40 段')
+  assert.match(textOf(tree), /第 41 \/ 3000 段/, 'the counter follows the jump')
+  assert.match(textOf(tree), /本章：第一章 白色的拉布拉多犬/, 'the chapter footer names the target')
+  assert.equal(withClass(tree, 'dshReadSelect').props.value, targetOption.props.value, '下拉的选中项应停在被选章节')
+})
